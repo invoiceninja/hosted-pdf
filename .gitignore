@@ -28,3 +28,6 @@ nbproject
 public/test.pdf
 public/storage/test.pdf
 
+/.phpunit.cache
+/public/build
+/public/hot

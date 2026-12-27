@@ -26,7 +26,7 @@ class PdfCreated
      *
      * date("Y-m-d H:i:s")
      *
-     * @var DateTime
+     * @var string|null
      */
     public $datetime;
 

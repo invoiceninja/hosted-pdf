@@ -14,6 +14,10 @@ return [
     |
     */
 
+    'snappdf' => [
+        'path' => env('SNAPPDF_EXECUTABLE_PATH'),
+    ],
+
     'mailgun' => [
         'domain' => env('MAILGUN_DOMAIN'),
         'secret' => env('MAILGUN_SECRET'),
