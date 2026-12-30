@@ -91,6 +91,75 @@ class PdfHtmlTest extends TestCase
         $this->assertStringContainsString('<path d="M0 0h24v24H0Z"', $image);
     }
 
+    public function test_swiss_qr_svg_preserves_the_code_and_reencodes_the_png_cross(): void
+    {
+        $client = new MockHttpClient();
+        $document = new PdfHtml(new RemoteImage($client));
+        $png = base64_encode($this->png().'discarded metadata');
+        foreach (['xlink:href', 'href'] as $attribute) {
+            // Reduced version of the SVG emitted by sprain/swiss-qr-bill and Endroid.
+            $svg = <<<SVG
+                <?xml version="1.0"?>
+                <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="551px" height="551px" viewBox="0 0 551 551">
+                    <rect x="0" y="0" width="551" height="551" fill="#ffffff" fill-opacity="1"/>
+                    <path fill="#000000" fill-opacity="1" d="M0,0L133,0L133,19L0,19Z"/>
+                    <image x="234" y="234" width="83" height="83" preserveAspectRatio="none" $attribute="data:image/png;base64,$png"/>
+                </svg>
+                SVG;
+            $html = $document->prepare('<img src="data:image/svg+xml;base64,'.base64_encode($svg).'" id="qr-bill-swiss-qr-image">');
+            $this->assertSame(1, preg_match('~src="data:image/svg\+xml;base64,([^"]+)"~', $html, $match));
+            $output = \Dom\XMLDocument::createFromString(base64_decode($match[1], true));
+            $this->assertSame('M0,0L133,0L133,19L0,19Z', $output->querySelector('path')->getAttribute('d'));
+            $logo = $output->querySelector('image');
+            $this->assertSame('234', $logo->getAttribute('x'));
+            $this->assertSame('83', $logo->getAttribute('width'));
+            $uri = $logo->getAttribute('href');
+            $this->assertStringStartsWith('data:image/png;base64,', $uri);
+            $bytes = base64_decode(explode(',', $uri)[1], true);
+            $this->assertStringNotContainsString('discarded metadata', $bytes);
+            $this->assertSame([4, 3], array_slice(getimagesizefromstring($bytes), 0, 2));
+            $this->assertFalse($logo->hasAttribute('xlink:href'));
+        }
+        $this->assertSame(0, $client->getRequestsCount());
+    }
+
+    public function test_embedded_svg_images_must_be_a_single_valid_inline_png(): void
+    {
+        $client = new MockHttpClient();
+        $images = new InlineImages(new RemoteImage($client));
+        $png = 'data:image/png;base64,'.base64_encode($this->png());
+        $svg = base64_encode('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>');
+        foreach ([
+            '<image/>',
+            '<image xlink:href="https://assets.example.com/logo.png"/>',
+            '<image href="data:image/png;base64,???"/>',
+            '<image href="data:image/png;base64,'.$svg.'"/>',
+            '<image href="data:image/svg+xml;base64,'.$svg.'"/>',
+            '<image href="'.$png.'" xlink:href="https://assets.example.com/logo.png"/>',
+            '<image href="'.$png.'" onload="unused()"/>',
+            '<image href="'.$png.'"/><image href="'.$png.'"/>',
+        ] as $element) {
+            $xml = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'.$element.'</svg>';
+            $this->assertSame(InlineImages::PLACEHOLDER, $images->resolve('data:image/svg+xml;base64,'.base64_encode($xml)), $element);
+        }
+        $this->assertSame(0, $client->getRequestsCount());
+    }
+
+    public function test_embedded_png_and_vector_dimensions_share_the_document_pixel_budget(): void
+    {
+        $images = new InlineImages(new RemoteImage());
+        $logo = '<image href="data:image/png;base64,'.base64_encode($this->png()).'"/>';
+        foreach (['red', 'green', 'blue', 'black'] as $color) {
+            $svg = '<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2000" fill="'.$color.'">'.$logo.'</svg>';
+            $uri = $images->resolve('data:image/svg+xml;base64,'.base64_encode($svg));
+            if ($color === 'black') {
+                $this->assertSame(InlineImages::PLACEHOLDER, $uri);
+            } else {
+                $this->assertStringStartsWith('data:image/svg+xml;base64,', $uri);
+            }
+        }
+    }
+
     public function test_invalid_or_unsupported_svg_uses_the_placeholder_without_fetching_resources(): void
     {
         $client = new MockHttpClient();

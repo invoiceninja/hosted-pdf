@@ -50,7 +50,7 @@ final class InlineImages
 
             // Only embedded SVGs are eligible. Remote images must still decode as raster data.
             if ($mime === 'image/svg+xml') {
-                $svg = StaticSvg::parse($bytes);
+                $svg = StaticSvg::parse($bytes, fn (string $png) => $this->normalizeRaster('image/png', $png));
                 if (!$svg || !$this->reservePixels($svg->width, $svg->height)) {
                     return null;
                 }
@@ -65,6 +65,11 @@ final class InlineImages
             [$mime, $bytes] = $result;
         }
 
+        return $this->normalizeRaster($mime, $bytes);
+    }
+
+    private function normalizeRaster(string $mime, string $bytes): ?string
+    {
         $info = @getimagesizefromstring($bytes);
         $mime = $mime === 'image/jpg' ? 'image/jpeg' : $mime;
         if (!$info || $info['mime'] !== $mime || !in_array($mime, ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], true)) {

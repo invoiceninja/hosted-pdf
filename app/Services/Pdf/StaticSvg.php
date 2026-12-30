@@ -2,6 +2,7 @@
 
 namespace App\Services\Pdf;
 
+use Closure;
 use Dom\Comment;
 use Dom\Element;
 use Dom\Text;
@@ -10,10 +11,13 @@ use DOMException;
 
 final readonly class StaticSvg
 {
+    private const MAX_BYTES = 512 * 1024;
     private const NAMESPACE_URI = 'http://www.w3.org/2000/svg';
+    private const XLINK_URI = 'http://www.w3.org/1999/xlink';
+    private const PNG_PREFIX = 'data:image/png;base64,';
     private const ELEMENTS = [
         'g', 'defs', 'title', 'desc', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
-        'text', 'tspan', 'linearGradient', 'radialGradient', 'stop',
+        'text', 'tspan', 'linearGradient', 'radialGradient', 'stop', 'image',
     ];
     private const ATTRIBUTES = [
         'version', 'id', 'class', 'xml:space', 'viewBox', 'preserveAspectRatio', 'width', 'height',
@@ -29,10 +33,11 @@ final readonly class StaticSvg
 
     private function __construct(public string $xml, public int $width, public int $height) {}
 
-    public static function parse(string $bytes): ?self
+    /** @param Closure(string): ?string $normalizePng */
+    public static function parse(string $bytes, Closure $normalizePng): ?self
     {
         // Reject DTDs and processing instructions before parsing, including on older libxml.
-        if ($bytes === '' || strlen($bytes) > 512 * 1024 || !mb_check_encoding($bytes, 'UTF-8') || str_contains($bytes, "\0")
+        if ($bytes === '' || strlen($bytes) > self::MAX_BYTES || !mb_check_encoding($bytes, 'UTF-8') || str_contains($bytes, "\0")
             || preg_match('~<!DOCTYPE|<\?(?!xml\s)~i', $bytes)) {
             return null;
         }
@@ -48,18 +53,37 @@ final readonly class StaticSvg
         }
 
         $root = $doc->documentElement;
-        if (!$root || $doc->doctype || $root->tagName !== 'svg' || $doc->getElementsByTagName('*')->length > 4096
-            || !self::validElement($root, 1)) {
+        if (!$root || $doc->doctype || $root->tagName !== 'svg' || $doc->getElementsByTagName('*')->length > 4096) {
             return null;
+        }
+
+        // Swiss QR bills embed the cross as a PNG. Remove exactly one source before
+        // validation so any other href, including a conflicting xlink:href, is rejected.
+        $images = $doc->getElementsByTagName('image');
+        $logo = $images->item(0);
+        $href = $logo?->getAttributeNode('href') ?? $logo?->getAttributeNodeNS(self::XLINK_URI, 'href');
+        if ($logo) {
+            if ($images->length > 1 || $logo->childElementCount || !$href || !str_starts_with($href->value, self::PNG_PREFIX)) {
+                return null;
+            }
+            $logo->removeAttributeNode($href);
         }
 
         $dimensions = self::dimensions($root);
-        if (!$dimensions) {
+        if (!$dimensions || !self::validElement($root, 1)) {
             return null;
+        }
+
+        if ($logo) {
+            $png = base64_decode(substr($href->value, strlen(self::PNG_PREFIX)), true);
+            if (!$png || !($uri = $normalizePng($png))) {
+                return null;
+            }
+            $logo->setAttribute('href', $uri);
         }
         $xml = $doc->saveXml($root);
 
-        return $xml ? new self($xml, ...$dimensions) : null;
+        return $xml && strlen($xml) <= self::MAX_BYTES ? new self($xml, ...$dimensions) : null;
     }
 
     private static function validElement(Element $element, int $depth): bool
@@ -73,7 +97,7 @@ final readonly class StaticSvg
             $value = trim($attribute->value);
             $valid = match ($attribute->name) {
                 'xmlns' => $value === self::NAMESPACE_URI,
-                'xmlns:xlink' => $value === 'http://www.w3.org/1999/xlink',
+                'xmlns:xlink' => $value === self::XLINK_URI,
                 'transform', 'gradientTransform' => preg_match('~\A(?:(?:matrix|translate|scale|rotate|skewX|skewY)\([0-9eE.,%+\s-]+\)[,\s]*)+\z~', $value),
                 'style' => self::validStyle($value),
                 default => (in_array($attribute->name, self::ATTRIBUTES, true)
