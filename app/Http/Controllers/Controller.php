@@ -49,6 +49,9 @@ class Controller extends BaseController
             Cache::forever('version', $version);
         }
 
-        return response($version)->header('Content-Type', 'text/plain');
+        return response($version)
+                        ->header('Access-Control-Allow-Origin', '*')  // Allow all origins or specify one
+                        ->header('Content-Type', 'text/plain');
+
     }
 }
