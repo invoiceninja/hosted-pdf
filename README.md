@@ -29,9 +29,13 @@ The PDF response uses `application/pdf` with the inline filename `ninja.pdf`. Se
 
 Use UTF-8 HTML up to 12 MiB, subject to the web server and PHP request limits. For best results, embed company logos and other images as base64 data URIs. Private assets must be embedded by the caller.
 
-The service handles `img src`, SVG image references, HTML backgrounds and ordinary CSS `url(...)` images. It uses the primary image rather than responsive variants. It accepts PNG, JPEG, GIF and WebP, checks the MIME type and dimensions, then rewrites one frame as PNG or JPEG. Missing, blocked or invalid images become transparent placeholders. SVG files supplied as image sources are unsupported.
+The service handles `img src`, SVG image references, HTML backgrounds and ordinary CSS `url(...)` images. It uses the primary image rather than responsive variants. For PNG, JPEG, GIF and WebP, it checks the MIME type and dimensions, then rewrites one frame as PNG or JPEG. Missing, blocked or invalid images become transparent placeholders.
 
-Public HTTPS images must use a hostname on port 443. The server fetches them directly with TLS verification and Symfony's private network guard. It follows no redirects and forwards no request credentials. Repeated sources share a result only within the current document. Allow up to 3 seconds per transfer within an 8-second fetch window. Limits are 64 distinct sources, 5 MiB and 6 megapixels per image, 24 megapixels decoded in total and 12 MiB of resulting image URIs.
+For vector logos and QR codes, use `<img src="data:image/svg+xml;base64,...">` with UTF-8 SVG and `xmlns="http://www.w3.org/2000/svg"` on the root. The renderer accepts a static subset including shapes, paths, text, transforms, local gradients and simple inline styles. Remote SVGs and SVGs containing unsupported content such as scripts, event handlers, DTDs, stylesheets, animations, external references or nested images become placeholders.
+
+Embedded SVGs are limited to 512 KiB decoded, 4,096 elements and 32 levels of nesting. Use unitless or `px` dimensions up to 8,192 pixels per side. For omitted or `100%` dimensions, the service estimates the size from the `viewBox` or falls back to 300 by 150 pixels. These dimensions count toward the same pixel limits as raster images.
+
+Public HTTPS images must use a hostname on port 443. The server fetches them directly with TLS verification and Symfony's private network guard. It follows no redirects and forwards no request credentials. Repeated sources share a result only within the current document. Allow up to 3 seconds per transfer within an 8-second fetch window. Limits are 64 distinct sources, 5 MiB per raster image, 6 megapixels per image, 24 megapixels in total and 12 MiB of resulting image URIs.
 
 Inline styling, embedded fonts and clickable payment links can remain. Scripts, remote stylesheets and external web fonts are blocked. Use installed fonts or embed fonts as `data:font/...` to preserve layout.
 

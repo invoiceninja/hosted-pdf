@@ -67,6 +67,86 @@ class PdfHtmlTest extends TestCase
         $this->assertStringContainsString('localhost &amp; café', $html);
     }
 
+    public function test_static_svg_is_preserved_as_an_embedded_vector_image(): void
+    {
+        $svg = <<<'SVG'
+            <?xml version="1.0" encoding="UTF-8"?>
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 32 32">
+                <defs><linearGradient id="ink"><stop offset="0" stop-color="#123456"/></linearGradient></defs>
+                <rect width="100%" height="100%" fill="white"/>
+                <g transform="translate(4, 4)" style="fill: url(#ink); stroke: none;">
+                    <path d="M0 0h24v24H0Z" fill-rule="evenodd"/>
+                </g>
+            </svg>
+            SVG;
+        $client = new MockHttpClient();
+        $html = (new PdfHtml(new RemoteImage($client)))->prepare('<img src="data:image/svg+xml;base64,'.base64_encode($svg).'">');
+
+        $this->assertSame(0, $client->getRequestsCount());
+        $this->assertStringNotContainsString('<svg', $html);
+        $this->assertSame(1, preg_match('~<img src="data:image/svg\+xml;base64,([^"]+)">~', $html, $match));
+        $image = base64_decode($match[1], true);
+        $this->assertStringStartsWith('<svg ', $image);
+        $this->assertStringContainsString('url(#ink)', $image);
+        $this->assertStringContainsString('<path d="M0 0h24v24H0Z"', $image);
+    }
+
+    public function test_invalid_or_unsupported_svg_uses_the_placeholder_without_fetching_resources(): void
+    {
+        $client = new MockHttpClient();
+        $images = new InlineImages(new RemoteImage($client));
+        $open = '<svg xmlns="http://www.w3.org/2000/svg"';
+        foreach ([
+            'wrong MIME type' => $this->png(),
+            'wrong root' => '<html/>',
+            'wrong namespace' => '<svg xmlns="urn:other"/>',
+            'malformed XML' => $open.'><path></svg>',
+            'doctype' => '<!DOCTYPE svg>'.$open.'/>',
+            'processing instruction' => '<?xml-stylesheet href="style.css"?>'.$open.'/>',
+            'event handler' => $open.' onload="unused()"/>',
+            'nested script' => $open.'><g><script/></g></svg>',
+            'foreign content' => $open.'><foreignObject/></svg>',
+            'animation' => $open.'><animate/></svg>',
+            'reuse' => $open.'><use href="#shape"/></svg>',
+            'image' => $open.'><image href="https://assets.example.com/logo.png"/></svg>',
+            'stylesheet' => $open.'><style>path {fill: red}</style></svg>',
+            'external paint' => $open.'><path fill="url(https://assets.example.com/ink.svg)"/></svg>',
+            'external style' => $open.'><rect style="fill: red; background: url(other.png)"/></svg>',
+            'external gradient' => $open.'><linearGradient href="other.svg"/></svg>',
+            'invalid units' => $open.' width="20em"/>',
+            'invalid viewBox' => $open.' viewBox="0 0 0 10"/>',
+            'oversized dimensions' => $open.' width="3000" height="3000"/>',
+            'oversized viewBox' => $open.' viewBox="0 0 4000 2000"/>',
+            'inferred height' => $open.' width="100" viewBox="0 0 1 100"/>',
+            'too many elements' => $open.'>'.str_repeat('<g/>', 4096).'</svg>',
+            'too deeply nested' => $open.'>'.str_repeat('<g>', 33).str_repeat('</g>', 33).'</svg>',
+            'too many bytes' => $open.'><desc>'.str_repeat('x', 512 * 1024).'</desc></svg>',
+        ] as $case => $xml) {
+            $source = 'data:image/svg+xml;base64,'.base64_encode($xml);
+            $this->assertSame(InlineImages::PLACEHOLDER, $images->resolve($source), $case);
+        }
+        $this->assertSame(0, $client->getRequestsCount());
+    }
+
+    public function test_svg_dimensions_count_towards_the_document_image_budget_once_per_source(): void
+    {
+        $images = new InlineImages(new RemoteImage());
+        foreach (['red', 'red', 'green', 'blue', 'black'] as $color) {
+            $svg = '<svg xmlns="http://www.w3.org/2000/svg" width="3000px" height="2000"><circle r="10" fill="'.$color.'"/></svg>';
+            $this->assertStringStartsWith('data:image/svg+xml;base64,', $images->resolve('data:image/svg+xml;base64,'.base64_encode($svg)));
+        }
+        $this->assertSame(InlineImages::PLACEHOLDER, $images->resolve('data:image/png;base64,'.base64_encode($this->png())));
+    }
+
+    public function test_remote_svg_is_still_unsupported(): void
+    {
+        $svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>';
+        $client = new MockHttpClient(new MockResponse($svg, ['response_headers' => ['Content-Type: image/svg+xml']]));
+        $images = new InlineImages(new RemoteImage($client));
+
+        $this->assertSame(InlineImages::PLACEHOLDER, $images->resolve('https://assets.example.com/logo.svg'));
+    }
+
     public function test_unsupported_sources_and_invalid_data_use_placeholders_without_network_io(): void
     {
         $client = new MockHttpClient();
@@ -74,6 +154,7 @@ class PdfHtmlTest extends TestCase
         foreach ([
             'http://example.com/logo.png', 'https://127.0.0.1/image.png',
             'https://example.com:8443/logo.png', '/relative.png',
+            'data:image/svg+xml;base64,???', 'data:image/svg+xml,<svg/>',
             'data:image/png;base64,invalid', 'data:image/svg+xml;base64,PHN2Zy8+',
             'data:image/jpeg;base64,'.base64_encode($this->png()),
         ] as $source) {

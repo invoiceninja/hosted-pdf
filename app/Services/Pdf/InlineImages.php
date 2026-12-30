@@ -41,11 +41,21 @@ final class InlineImages
 
     private function normalize(string $source): ?string
     {
-        if (preg_match('~^data:(image/(?:png|jpeg|jpg|gif|webp));base64,~i', $source, $matches)) {
+        if (preg_match('~^data:(image/(?:png|jpeg|jpg|gif|webp|svg\+xml));base64,~i', $source, $matches)) {
             $mime = strtolower($matches[1]);
             $bytes = base64_decode(substr($source, strlen($matches[0])), true);
             if (!$bytes || strlen($bytes) > RemoteImage::MAX_BYTES) {
                 return null;
+            }
+
+            // Only embedded SVGs are eligible. Remote images must still decode as raster data.
+            if ($mime === 'image/svg+xml') {
+                $svg = StaticSvg::parse($bytes);
+                if (!$svg || !$this->reservePixels($svg->width, $svg->height)) {
+                    return null;
+                }
+
+                return 'data:image/svg+xml;base64,'.base64_encode($svg->xml);
             }
         } else {
             $time = $this->deadline - microtime(true);
@@ -61,11 +71,9 @@ final class InlineImages
             return null;
         }
 
-        $pixels = $info[0] * $info[1];
-        if ($pixels < 1 || $pixels > min(6_000_000, $this->remainingPixels)) {
+        if (!$this->reservePixels($info[0], $info[1])) {
             return null;
         }
-        $this->remainingPixels -= $pixels;
 
         // Decode and write a single raster frame without embedded metadata.
         $image = @imagecreatefromstring($bytes);
@@ -87,5 +95,16 @@ final class InlineImages
         }
 
         return 'data:'.($jpeg ? 'image/jpeg' : 'image/png').';base64,'.base64_encode($output);
+    }
+
+    private function reservePixels(int $width, int $height): bool
+    {
+        $pixels = $width * $height;
+        if ($pixels < 1 || $pixels > min(6_000_000, $this->remainingPixels)) {
+            return false;
+        }
+        $this->remainingPixels -= $pixels;
+
+        return true;
     }
 }
